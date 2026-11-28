@@ -3,12 +3,21 @@ name: Publish InkOS for Xteink X4
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing InkOS release tag
+        required: true
+        type: string
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 permissions:
   contents: write
 
 concurrency:
-  group: inkos-release-${{ github.ref_name }}
+  group: inkos-release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -18,12 +27,11 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
           submodules: recursive
           persist-credentials: false
 
       - name: Validate the release tag
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
@@ -76,9 +84,14 @@ jobs:
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            count="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" --jq \
+              '[select(.draft == false and .prerelease == false) | .assets[] | select(.name == "inkos-x4.bin" and ((.digest // "") | startswith("sha256:")))] | length')"
+            test "$count" = 1
+            exit 0
+          fi
           gh release create "$RELEASE_TAG" inkos-x4.bin \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "InkOS $RELEASE_TAG" \
             --notes "InkOS for the original Xteink X4. Install using the project README."

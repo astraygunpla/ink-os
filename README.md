@@ -18,7 +18,7 @@ Edite o valor version em platformio.ini para publicar uma nova versão, por exem
     git tag v1.0.1
     git push origin v1.0.1
 
-O GitHub Actions compila, testa e publica a release com o binário. O X4 encontra a atualização após a publicação, na próxima consulta manual.
+O GitHub Actions compila, testa e publica a release com o binário. Se o envio da tag não iniciar a compilação, abra **Actions → Publish InkOS for Xteink X4 → Run workflow** e informe a tag existente. O X4 encontra a atualização após a publicação, na próxima consulta manual.
 
 ## Calendário
 
