@@ -40,6 +40,9 @@ void note();
 // Call whenever a Wi-Fi station connection comes up. No-op while running.
 void startSync();
 
+// True after the first successful SNTP response of the current boot.
+bool syncedThisBoot();
+
 // Blocking SNTP sync with a deadline, for callers that need the wall clock
 // right now (e.g. progress-sync timestamps). Returns true when synced.
 bool syncNow(uint32_t timeoutMs);

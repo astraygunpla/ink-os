@@ -23,6 +23,7 @@ class ReleaseJsonParser {
   const char* getTagName() const;
   const char* getFirmwareUrl() const;
   size_t getFirmwareSize() const;
+  const char* getFirmwareDigest() const;
 
  private:
   enum class Position : uint8_t {
@@ -38,6 +39,7 @@ class ReleaseJsonParser {
     ASSET_NAME,
     ASSET_URL,
     ASSET_SIZE,
+    ASSET_DIGEST,
   };
 
   static void sOnKey(void* ctx, const char* key, size_t len);
@@ -59,14 +61,16 @@ class ReleaseJsonParser {
   uint8_t depth;
   uint8_t assetDepth;
 
-  char tagName[32];
+  char tagName[34];
   char firmwareUrl[512];
+  char firmwareDigest[72];
   size_t firmwareSize;
   bool tagFound;
   bool firmwareFound;
 
   char currentAssetName[48];
   char currentAssetUrl[512];
+  char currentAssetDigest[72];
   size_t currentAssetSize;
 
   char firmwareAssetName[48];

@@ -47,6 +47,8 @@ const char* resultName(Result r) {
       return "BAD_CHECKSUM";
     case Result::BAD_SHA:
       return "BAD_SHA";
+    case Result::BAD_DIGEST:
+      return "BAD_DIGEST";
     case Result::BAD_CHIP:
       return "BAD_CHIP";
     case Result::WRONG_BOARD:
@@ -272,7 +274,8 @@ Result validateImageFile(const char* sdPath, size_t partitionSize) {
   return Result::OK;
 }
 
-Result flashFromSdPath(const char* sdPath, ProgressCb onProgress, void* ctx, bool alreadyValidated) {
+Result flashFromSdPath(const char* sdPath, ProgressCb onProgress, void* ctx, bool alreadyValidated,
+                       const ExpectedImage* expected) {
   // Resolve destination first so we can size-check during validation. The full image-integrity
   // pass below verifies header, segment table, XOR checksum and SHA256 trailer end-to-end before
   // we touch otadata, so a truncated/corrupted .bin can never become the next boot target.
@@ -301,6 +304,7 @@ Result flashFromSdPath(const char* sdPath, ProgressCb onProgress, void* ctx, boo
   }
 
   const size_t firmwareSize = file.fileSize();
+  if (firmwareSize > dest->size || (expected && firmwareSize != expected->size)) return Result::BAD_SIZE;
   LOG_INF("FLASH", "src=%s size=%u dest=%s @0x%x partsize=%u", sdPath, static_cast<unsigned>(firmwareSize), dest->label,
           static_cast<unsigned>(dest->address), static_cast<unsigned>(dest->size));
 
@@ -313,6 +317,7 @@ Result flashFromSdPath(const char* sdPath, ProgressCb onProgress, void* ctx, boo
 
   // Interleave erase + write so the progress bar advances 0→100% smoothly
   // rather than stalling for several seconds during a single up-front erase.
+  const size_t totalProgress = expected ? firmwareSize * 2 : firmwareSize;
   size_t streamPos = 0;
   size_t erasedUpto = 0;
   while (streamPos < firmwareSize) {
@@ -342,10 +347,31 @@ Result flashFromSdPath(const char* sdPath, ProgressCb onProgress, void* ctx, boo
       return Result::WRITE_FAIL;
     }
     streamPos += want;
-    if (onProgress) onProgress(streamPos, firmwareSize, ctx);
+    if (onProgress) onProgress(streamPos, totalProgress, ctx);
     delay(1);
   }
   file.close();
+
+  if (expected) {
+    mbedtls_sha256_context hash;
+    mbedtls_sha256_init(&hash);
+    mbedtls_sha256_starts(&hash, 0);
+    for (size_t verified = 0; verified < firmwareSize;) {
+      const size_t amount = std::min<size_t>(CHUNK, firmwareSize - verified);
+      if (esp_partition_read(dest, verified, buffer.get(), amount) != ESP_OK) {
+        mbedtls_sha256_free(&hash);
+        return Result::READ_FAIL;
+      }
+      mbedtls_sha256_update(&hash, buffer.get(), amount);
+      verified += amount;
+      if (onProgress) onProgress(firmwareSize + verified, totalProgress, ctx);
+      delay(1);
+    }
+    std::array<uint8_t, SHA_TRAILER> actual{};
+    mbedtls_sha256_finish(&hash, actual.data());
+    mbedtls_sha256_free(&hash);
+    if (actual != expected->sha256) return Result::BAD_DIGEST;
+  }
 
   if (!ota_boot::switchTo(dest)) {
     LOG_ERR("FLASH", "otadata switch failed");

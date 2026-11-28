@@ -423,6 +423,10 @@ bool ActivityManager::remoteClick(const RemoteButton button) {
   return mappedInput.injectRemoteClick(button);
 }
 
+bool ActivityManager::isForegroundReaderShown() const {
+  return isForegroundReader() && currentActivity->acceptsRemoteInput();
+}
+
 bool ActivityManager::isForegroundHomeShown() const {
   return pendingAction == PendingAction::None && currentActivity && currentActivity->name == "Home" &&
          paintedVisit.load(std::memory_order_acquire) == screenVisit;

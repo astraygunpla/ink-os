@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 
@@ -23,6 +24,7 @@ enum class Result {
   BAD_SEGMENTS,  // segment table malformed or runs past EOF
   BAD_CHECKSUM,  // ESP image XOR checksum mismatch
   BAD_SHA,       // SHA256 trailer mismatch (hash_appended images)
+  BAD_DIGEST,    // Flashed bytes did not match the authenticated release asset
   BAD_CHIP,      // image chip_id doesn't match the running MCU family
   WRONG_BOARD,   // image carries a board tag naming a different board
   BAD_SIZE,      // body+pad+sha length doesn't match file size
@@ -47,7 +49,14 @@ using ProgressCb = void (*)(size_t written, size_t total, void* ctx);
 // the user the confirmation prompt) skip the redundant second pass. Defaults
 // to false so callers without prior validation (any future entry point) keep
 // the defense-in-depth check.
-Result flashFromSdPath(const char* sdPath, ProgressCb onProgress, void* ctx, bool alreadyValidated = false);
+struct ExpectedImage {
+  size_t size;
+  std::array<uint8_t, 32> sha256;
+};
+
+// For network installs, expected also verifies a flash readback before selecting that slot.
+Result flashFromSdPath(const char* sdPath, ProgressCb onProgress, void* ctx, bool alreadyValidated = false,
+                       const ExpectedImage* expected = nullptr);
 
 // Full-image integrity check that mirrors the bootloader's verification:
 // header magic, segment table walk, XOR checksum, and SHA256 trailer (when

@@ -1,243 +1,232 @@
 #include "OtaUpdater.h"
 
+// Arduino must declare INADDR_NONE before the ESP-IDF HTTP headers include lwIP.
 // clang-format off
-// HttpDownloader.h pulls Arduino/SdFat, whose macros collide with lwip's
-// ip4_addr.h unless seen first. Pin this order; clang-format would otherwise sort
-// the local header last and break the build.
-#include "HttpDownloader.h"
-#include <Logging.h>
-#include <Memory.h>
-#include <ReleaseJsonParser.h>
+#include <Arduino.h>
+#include <esp_crt_bundle.h>
+#include <esp_http_client.h>
 #include <esp_ota_ops.h>
+#include <mbedtls/sha256.h>
 // clang-format on
 
-#include <algorithm>
-#include <cstring>
-#include <string>
+#include <HalStorage.h>
+#include <Memory.h>
+#include <ReleaseJsonParser.h>
+#include <TrustedTime.h>
 
-#include "FirmwareBoardTag.h"
+#include <algorithm>
+#include <array>
+#include <cstring>
+#include <memory>
+#include <string_view>
+
 #include "FirmwareFlasher.h"
+#include "InkOsVersion.h"
 
 namespace {
-constexpr char latestReleaseUrl[] = "https://api.github.com/repos/crosspoint-reader/crosspoint-reader/releases/latest";
+constexpr char STAGING_DIR[] = "/.crosspoint";
+constexpr char UPDATE_PATH[] = "/.crosspoint/inkos-update.part";
+constexpr size_t MAX_RELEASE_JSON = 256 * 1024;
+constexpr size_t HTTP_BUFFER = 1024;
+constexpr int MAX_REDIRECT_URL = 2048;
+
+bool syncClockForTls() {
+  if (trustedtime::syncedThisBoot()) return true;
+  trustedtime::startSync();
+  const auto start = millis();
+  do {
+    delay(100);
+    if (trustedtime::syncedThisBoot()) return true;
+  } while (millis() - start < 10000);
+  return false;
+}
+
+template <typename Sink>
+bool streamGithub(const char* url, const char* accept, size_t maxBytes, unsigned long timeLimit, bool allowCdn,
+                  Sink&& sink, int& status) {
+  auto buffer = std::unique_ptr<char[]>(new (std::nothrow) char[allowCdn ? MAX_REDIRECT_URL : HTTP_BUFFER]);
+  if (!buffer || ESP.getFreeHeap() < 54000 || ESP.getMaxAllocHeap() < 20000) return false;
+
+  esp_http_client_config_t config{};
+  config.url = url;
+  config.crt_bundle_attach = esp_crt_bundle_attach;
+  config.disable_auto_redirect = true;
+  config.timeout_ms = 10000;
+  config.buffer_size = HTTP_BUFFER;
+  config.buffer_size_tx = 2048;  // GitHub's signed CDN request path may be long.
+  auto http = esp_http_client_init(&config);
+  if (!http) return false;
+
+  esp_http_client_set_header(http, "User-Agent", inkos::NAME);
+  esp_http_client_set_header(http, "Accept", accept);
+  const auto start = millis();
+  bool complete = false;
+  for (int hop = 0; hop <= 3 && millis() - start < timeLimit; ++hop) {
+    if (esp_http_client_open(http, 0) != ESP_OK) break;
+    const int64_t advertised = esp_http_client_fetch_headers(http);
+    if (advertised < 0) break;
+    status = esp_http_client_get_status_code(http);
+
+    if (allowCdn && (status == 301 || status == 302 || status == 303 || status == 307 || status == 308)) {
+      const bool redirected = esp_http_client_set_redirection(http) == ESP_OK &&
+                              esp_http_client_get_url(http, buffer.get(), MAX_REDIRECT_URL) == ESP_OK &&
+                              inkos::isFirmwareCdnUrl(buffer.get());
+      esp_http_client_clear_response_buffer(http);
+      esp_http_client_close(http);
+      if (!redirected) break;
+      continue;
+    }
+    if (status != 200 || static_cast<uint64_t>(advertised) > maxBytes) break;
+
+    size_t received = 0;
+    while (millis() - start < timeLimit) {
+      const int len = esp_http_client_read(http, buffer.get(), HTTP_BUFFER);
+      if (len <= 0) {
+        complete = len == 0 && esp_http_client_is_complete_data_received(http);
+        break;
+      }
+      const size_t bytes = len;
+      if (bytes > maxBytes - received || !sink(reinterpret_cast<const uint8_t*>(buffer.get()), bytes)) break;
+      received += bytes;
+      if (advertised > 0 && received == static_cast<uint64_t>(advertised)) {
+        complete = esp_http_client_is_complete_data_received(http);
+        break;
+      }
+    }
+    break;
+  }
+  esp_http_client_cleanup(http);
+  return complete;
+}
+
+bool decodeDigest(std::string_view text, std::array<uint8_t, 32>& digest) {
+  if (text.size() != 71 || !text.starts_with("sha256:")) return false;
+  text.remove_prefix(7);
+  for (size_t i = 0; i < digest.size(); ++i) {
+    const auto part = text.substr(i * 2, 2);
+    unsigned byte = 0;
+    const auto parsed = std::from_chars(part.data(), part.data() + part.size(), byte, 16);
+    if (parsed.ec != std::errc() || parsed.ptr != part.data() + part.size()) return false;
+    digest[i] = byte;
+  }
+  return true;
+}
 }  // namespace
 
 OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
-  LOG_DBG("OTA", "Checking for update (current: %s)", CROSSPOINT_VERSION);
+  latestVersion.clear();
+  otaUrl.clear();
+  otaSize = 0;
+  processedSize = 0;
+  totalSize = 0;
 
-  // Stream the ~32KB release JSON straight into the parser as it arrives.
-  // Buffering the whole body in a std::string would add a growing allocation
-  // on top of the TLS session's heap during the fetch; with -fno-exceptions an
-  // OOM there aborts. fetchUrl handles the verified-https GET, redirects, and
-  // User-Agent (see HttpDownloader).
-  // Heap-allocated: the parser embeds a 2 KB JSON token buffer.
-  auto releaseParserPtr = makeUniqueNoThrow<ReleaseJsonParser>();
-  if (!releaseParserPtr) {
-    LOG_ERR("OTA", "OOM: release parser");
-    return OOM_ERROR;
-  }
-  ReleaseJsonParser& releaseParser = *releaseParserPtr;
-  releaseParser.setFirmwareAssetName("");
-  // Each board updates from crosspoint-<version>-<device>.bin. The combined
-  // C3 image uses x3-x4; other asset suffixes match their firmware board tag.
-  const bool isX4 = board_tag::boardNameLen() == 2 && memcmp(board_tag::boardName(), "x4", 2) == 0;
-  char assetSuffix[20] = "-x3-x4";
-  if (!isX4) {
-    snprintf(assetSuffix, sizeof(assetSuffix), "-%.*s", static_cast<int>(board_tag::boardNameLen()),
-             board_tag::boardName());
-  }
-  char assetName[48] = {};
-  bool assetNameSet = false;
-  const bool ok = HttpDownloader::fetchUrl(latestReleaseUrl, [&](const uint8_t* data, size_t len) {
-    size_t offset = 0;
-    while (!assetNameSet && offset < len) {
-      releaseParser.feed(reinterpret_cast<const char*>(data + offset), 1);
-      offset++;
-      if (releaseParser.foundTag()) {
-        snprintf(assetName, sizeof(assetName), "crosspoint-%s%s.bin", releaseParser.getTagName(), assetSuffix);
-        releaseParser.setFirmwareAssetName(assetName);
-        assetNameSet = true;
-      }
-    }
-    if (offset < len) releaseParser.feed(reinterpret_cast<const char*>(data + offset), len - offset);
-    return true;
-  });
-  if (!ok) {
-    LOG_ERR("OTA", "Release check fetch failed");
-    return HTTP_ERROR;
-  }
+  if (!syncClockForTls()) return CLOCK_ERROR;
+  auto parser = makeUniqueNoThrow<ReleaseJsonParser>();
+  if (!parser) return OOM_ERROR;
+  parser->setFirmwareAssetName(inkos::FIRMWARE_ASSET);
 
-  LOG_DBG("OTA", "Parser results: tag=%s firmware=%s", releaseParser.foundTag() ? "yes" : "no",
-          releaseParser.foundFirmware() ? "yes" : "no");
-
-  if (!releaseParser.foundTag()) {
-    LOG_ERR("OTA", "No tag_name in release JSON");
+  const auto url = std::string("https://api.github.com/repos/") + inkos::REPOSITORY + "/releases/latest";
+  int status = 0;
+  const bool fetched = streamGithub(
+      url.c_str(), "application/vnd.github+json", MAX_RELEASE_JSON, 30000, false,
+      [&](const uint8_t* data, size_t len) {
+        parser->feed(reinterpret_cast<const char*>(data), len);
+        return true;
+      },
+      status);
+  if (!fetched) return status == 404 ? NO_UPDATE : HTTP_ERROR;
+  if (!parser->foundTag()) return JSON_PARSE_ERROR;
+  const std::string_view tag = parser->getTagName();
+  std::array<unsigned, 3> version{};
+  if (!tag.starts_with('v') || !inkos::parseVersion(tag.substr(1), version)) return JSON_PARSE_ERROR;
+  if (!inkos::isNewerRelease(tag, CROSSPOINT_VERSION)) return NO_UPDATE;
+  if (!parser->foundFirmware() || !parser->getFirmwareSize() || !decodeDigest(parser->getFirmwareDigest(), otaDigest))
     return JSON_PARSE_ERROR;
-  }
 
-  if (!releaseParser.foundFirmware()) {
-    LOG_INF("OTA", "No %s asset in latest release", assetName);
-    return NO_UPDATE;
-  }
+  const auto expected = std::string("https://github.com/") + inkos::REPOSITORY + "/releases/download/" +
+                        std::string(tag) + '/' + inkos::FIRMWARE_ASSET;
+  if (expected != parser->getFirmwareUrl()) return JSON_PARSE_ERROR;
+  const auto* partition = esp_ota_get_next_update_partition(nullptr);
+  if (!partition || parser->getFirmwareSize() > partition->size) return INTERNAL_UPDATE_ERROR;
 
-  latestVersion = releaseParser.getTagName();
-  otaUrl = releaseParser.getFirmwareUrl();
-  otaSize = releaseParser.getFirmwareSize();
-  totalSize = otaSize;
-  updateAvailable = true;
-
-  LOG_DBG("OTA", "Found update: tag=%s size=%zu", latestVersion.c_str(), otaSize);
-  LOG_DBG("OTA", "Firmware URL: %s", otaUrl.c_str());
+  latestVersion = tag.substr(1);
+  otaUrl = expected;
+  otaSize = parser->getFirmwareSize();
+  totalSize = otaSize * 3;
   return OK;
 }
 
-bool OtaUpdater::isUpdateNewer() const {
-  if (!updateAvailable || latestVersion.empty() || latestVersion == CROSSPOINT_VERSION) {
-    return false;
-  }
-
-  int currentMajor, currentMinor, currentPatch;
-  int latestMajor, latestMinor, latestPatch;
-
-  const auto currentVersion = CROSSPOINT_VERSION;
-
-  // semantic version check (only match on 3 segments)
-  sscanf(latestVersion.c_str(), "%d.%d.%d", &latestMajor, &latestMinor, &latestPatch);
-  sscanf(currentVersion, "%d.%d.%d", &currentMajor, &currentMinor, &currentPatch);
-
-  /*
-   * Compare major versions.
-   * If they differ, return true if latest major version greater than current major version
-   * otherwise return false.
-   */
-  if (latestMajor != currentMajor) return latestMajor > currentMajor;
-
-  /*
-   * Compare minor versions.
-   * If they differ, return true if latest minor version greater than current minor version
-   * otherwise return false.
-   */
-  if (latestMinor != currentMinor) return latestMinor > currentMinor;
-
-  /*
-   * Check patch versions.
-   */
-  if (latestPatch != currentPatch) return latestPatch > currentPatch;
-
-  // If we reach here, it means all segments are equal.
-  // One final check, if we're on an RC build (contains "-rc"), we should consider the latest version as newer even if
-  // the segments are equal, since RC builds are pre-release versions.
-  if (strstr(currentVersion, "-rc") != nullptr) {
-    return true;
-  }
-
-  return false;
-}
+bool OtaUpdater::isUpdateNewer() const { return !otaUrl.empty(); }
 
 const std::string& OtaUpdater::getLatestVersion() const { return latestVersion; }
 
 OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgress, void* ctx) {
-  if (!isUpdateNewer()) {
-    return UPDATE_OLDER_ERROR;
-  }
+  if (!isUpdateNewer()) return UPDATE_OLDER_ERROR;
 
-  // esp_https_ota is hardwired to esp-tls/mbedTLS, whose precompiled build on this
-  // package can't negotiate TLS 1.3 (see SecureClient.h). Drive the OTA partition
-  // ourselves and stream the firmware through HttpDownloader, which runs over
-  // wolfSSL when FREEINK_NET_WOLFSSL is set, reusing its redirect handling for the
-  // GitHub -> CDN hop.
-  const esp_partition_t* updatePartition = esp_ota_get_next_update_partition(nullptr);
-  if (!updatePartition) {
-    LOG_ERR("OTA", "No OTA partition available");
-    return INTERNAL_UPDATE_ERROR;
-  }
+  HalFile file;
+  if (!Storage.ensureDirectoryExists(STAGING_DIR) || !Storage.openFileForWrite("OTA", UPDATE_PATH, file))
+    return SD_ERROR;
 
-  esp_ota_handle_t otaHandle = 0;
-  esp_err_t esp_err = esp_ota_begin(updatePartition, OTA_SIZE_UNKNOWN, &otaHandle);
-  if (esp_err != ESP_OK) {
-    LOG_ERR("OTA", "esp_ota_begin failed: %s", esp_err_to_name(esp_err));
-    return INTERNAL_UPDATE_ERROR;
-  }
-
+  // Progress covers download, flash write and flash readback.
   processedSize = 0;
-  int lastReportedPct = -1;
-  bool flashOk = true;
-  // The image streams in chunks; only the first bytes carry the header. Buffer
-  // the first 14 bytes so we can read chip_id (esp_image_header_t offset 12)
-  // and reject a wrong-MCU image before it overwrites the OTA partition.
-  uint8_t hdr[14];
-  size_t hdrLen = 0;
-  bool wrongChip = false;
-  // All S3 boards share a chip_id, so also scan the stream for the embedded
-  // board tag (FirmwareBoardTag.h). An untagged image passes; a tag naming a
-  // different board aborts the download. The wrong image may partially land in
-  // the inactive OTA slot, but esp_ota_abort() below means it never becomes
-  // the boot target.
-  board_tag::Scanner tagScanner;
-  const bool fetchOk = HttpDownloader::fetchUrl(otaUrl, [&](const uint8_t* data, size_t len) {
-    if (hdrLen < sizeof(hdr)) {
-      const size_t take = std::min(len, sizeof(hdr) - hdrLen);
-      std::memcpy(hdr + hdrLen, data, take);
-      hdrLen += take;
-      if (hdrLen == sizeof(hdr)) {
-        uint16_t imageChip;
-        std::memcpy(&imageChip, hdr + 12, sizeof(imageChip));
-        const uint16_t deviceChip = firmware_flash::runningPartitionChipId();
-        if (deviceChip != 0xFFFF && imageChip != deviceChip) {
-          LOG_ERR("OTA", "wrong chip: image=0x%04X device=0x%04X", imageChip, deviceChip);
-          wrongChip = true;
-          return false;  // abort the transfer
-        }
-      }
+  totalSize = otaSize * 3;
+  int lastPct = -1;
+  const auto report = [&] {
+    const int pct = static_cast<int>(processedSize.load() * 100 / totalSize.load());
+    if (onProgress && pct != lastPct) onProgress(ctx);
+    lastPct = pct;
+  };
+
+  mbedtls_sha256_context sha;
+  mbedtls_sha256_init(&sha);
+  mbedtls_sha256_starts(&sha, 0);
+  bool wrote = true;
+  int status = 0;
+  const bool fetched = streamGithub(
+      otaUrl.c_str(), "application/octet-stream", otaSize, 300000, true,
+      [&](const uint8_t* data, size_t len) {
+        wrote = file.write(data, len) == len;
+        if (!wrote) return false;
+        mbedtls_sha256_update(&sha, data, len);
+        processedSize += len;
+        report();
+        return true;
+      },
+      status);
+  const bool closed = file.close();
+  std::array<uint8_t, 32> downloadedDigest{};
+  mbedtls_sha256_finish(&sha, downloadedDigest.data());
+  mbedtls_sha256_free(&sha);
+
+  OtaUpdaterError result = OK;
+  if (!wrote || !closed)
+    result = SD_ERROR;
+  else if (!fetched)
+    result = HTTP_ERROR;
+  else if (processedSize != otaSize || downloadedDigest != otaDigest)
+    result = BAD_DIGEST;
+  else {
+    struct FlashProgress {
+      OtaUpdater& updater;
+      decltype(report)& notify;
+    } progress{*this, report};
+    const firmware_flash::ExpectedImage expected{otaSize, otaDigest};
+    const auto flash = firmware_flash::flashFromSdPath(
+        UPDATE_PATH,
+        [](size_t written, size_t, void* ctx) {
+          auto& state = *static_cast<FlashProgress*>(ctx);
+          state.updater.processedSize = state.updater.otaSize + written;
+          state.notify();
+        },
+        &progress, false, &expected);
+    if (flash == firmware_flash::Result::BAD_CHIP || flash == firmware_flash::Result::WRONG_BOARD) {
+      result = WRONG_DEVICE_ERROR;
+    } else if (flash == firmware_flash::Result::BAD_DIGEST || flash == firmware_flash::Result::BAD_SIZE) {
+      result = BAD_DIGEST;
+    } else if (flash != firmware_flash::Result::OK) {
+      result = INTERNAL_UPDATE_ERROR;
     }
-    tagScanner.feed(data, len);
-    if (tagScanner.mismatch()) {
-      LOG_ERR("OTA", "wrong board: image=%s device=%.*s", tagScanner.foundName(),
-              static_cast<int>(board_tag::boardNameLen()), board_tag::boardName());
-      return false;  // abort the transfer
-    }
-    if (esp_ota_write(otaHandle, data, len) != ESP_OK) {
-      flashOk = false;
-      return false;  // abort the transfer
-    }
-    processedSize += len;
-    // Fire the callback only on whole-percent change. Per-chunk updates wake the
-    // render task, whose framebuffer work contends with TLS on the internal arena,
-    // and e-ink can't repaint faster than a percent tick anyway.
-    if (onProgress && totalSize > 0) {
-      const int pct = static_cast<int>(static_cast<uint64_t>(processedSize) * 100 / totalSize);
-      if (pct != lastReportedPct) {
-        lastReportedPct = pct;
-        onProgress(ctx);
-      }
-    }
-    return true;
-  });
-
-  if (wrongChip || tagScanner.mismatch()) {
-    LOG_ERR("OTA", "Firmware install aborted: wrong device");
-    esp_ota_abort(otaHandle);
-    return WRONG_DEVICE_ERROR;
   }
-
-  if (!fetchOk || !flashOk) {
-    LOG_ERR("OTA", "Firmware install failed (%s)", flashOk ? "download" : "flash write");
-    esp_ota_abort(otaHandle);
-    return flashOk ? HTTP_ERROR : INTERNAL_UPDATE_ERROR;
-  }
-
-  esp_err = esp_ota_end(otaHandle);  // verifies the written image
-  if (esp_err != ESP_OK) {
-    LOG_ERR("OTA", "esp_ota_end failed: %s", esp_err_to_name(esp_err));
-    return INTERNAL_UPDATE_ERROR;
-  }
-
-  esp_err = esp_ota_set_boot_partition(updatePartition);
-  if (esp_err != ESP_OK) {
-    LOG_ERR("OTA", "esp_ota_set_boot_partition failed: %s", esp_err_to_name(esp_err));
-    return INTERNAL_UPDATE_ERROR;
-  }
-
-  LOG_INF("OTA", "Update completed");
-  return OK;
+  Storage.remove(UPDATE_PATH);
+  return result;
 }

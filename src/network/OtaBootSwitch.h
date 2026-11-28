@@ -40,4 +40,7 @@ uint32_t computeSeqCrc(uint32_t seq);
 // Returns true on success.
 bool switchTo(const esp_partition_t* dest);
 
+// Confirm a pending boot only after normal device startup and a displayed reading UI.
+void confirmRunningImage();
+
 }  // namespace ota_boot

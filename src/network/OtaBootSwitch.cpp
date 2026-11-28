@@ -1,9 +1,15 @@
 #include "OtaBootSwitch.h"
 
 #include <Logging.h>
+#include <esp_ota_ops.h>
 #include <esp_rom_crc.h>
 #include <spi_flash_mmap.h>
 #include <string.h>
+
+#if FREEINK_DEVICE_X4
+// Arduino would otherwise mark a pending slot valid before setup() starts.
+extern "C" bool verifyRollbackLater() { return true; }
+#endif
 
 namespace ota_boot {
 
@@ -81,6 +87,14 @@ bool switchTo(const esp_partition_t* dest) {
   LOG_INF("BOOT", "otadata: wrote slot=%d seq=%u crc=0x%08x -> %s", targetSlot, static_cast<unsigned>(newSeq),
           static_cast<unsigned>(next.crc), dest->label);
   return true;
+}
+
+void confirmRunningImage() {
+  const auto* running = esp_ota_get_running_partition();
+  esp_ota_img_states_t state{};
+  if (!running || esp_ota_get_state_partition(running, &state) != ESP_OK || state != ESP_OTA_IMG_PENDING_VERIFY) return;
+  const auto result = esp_ota_mark_app_valid_cancel_rollback();
+  if (result != ESP_OK) LOG_ERR("BOOT", "cannot confirm update: %s", esp_err_to_name(result));
 }
 
 }  // namespace ota_boot

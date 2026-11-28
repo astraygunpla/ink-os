@@ -1,9 +1,11 @@
 #include "OtaUpdateActivity.h"
 
+#include <FontCacheManager.h>
 #include <GfxRenderer.h>
 #include <I18n.h>
 #include <WiFi.h>
 
+#include "InkOsVersion.h"
 #include "MappedInputManager.h"
 #include "SilentRestart.h"
 #include "activities/network/WifiSelectionActivity.h"
@@ -23,14 +25,13 @@ void OtaUpdateActivity::onWifiSelectionComplete(const bool success) {
   {
     RenderLock lock(*this);
     state = CHECKING_FOR_UPDATE;
+    if (auto* cache = renderer.getFontCacheManager()) cache->releaseSdFontCaches();
   }
   requestUpdateAndWait();
 
   const auto res = updater.checkForUpdate();
-  // NO_UPDATE here means the release carries no firmware asset for this board
-  // (expected until per-board assets are published) — not a failure.
   if (res == OtaUpdater::NO_UPDATE) {
-    LOG_DBG("OTA", "No firmware asset for this board in latest release");
+    LOG_DBG("OTA", "No newer InkOS release");
     {
       RenderLock lock(*this);
       state = NO_UPDATE;
@@ -41,6 +42,9 @@ void OtaUpdateActivity::onWifiSelectionComplete(const bool success) {
     LOG_DBG("OTA", "Update check failed: %d", res);
     {
       RenderLock lock(*this);
+      failedDetail = res == OtaUpdater::CLOCK_ERROR ? tr(STR_INKOS_UPDATE_CLOCK)
+                     : res == OtaUpdater::OOM_ERROR ? tr(STR_MEMORY_ERROR)
+                                                    : nullptr;
       state = FAILED;
     }
     return;
@@ -106,14 +110,15 @@ void OtaUpdateActivity::render(RenderLock&&) {
 
   renderer.clearScreen();
 
-  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, tr(STR_UPDATE));
+  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, inkos::NAME);
   const auto height = renderer.getLineHeight(UI_10_FONT_ID);
   const auto top = (pageHeight - height) / 2;
 
   float updaterProgress = 0;
   if (state == UPDATE_IN_PROGRESS) {
-    LOG_DBG("OTA", "Update progress: %d / %d", updater.getProcessedSize(), updater.getTotalSize());
-    updaterProgress = static_cast<float>(updater.getProcessedSize()) / static_cast<float>(updater.getTotalSize());
+    const auto total = updater.getTotalSize();
+    LOG_DBG("OTA", "Update progress: %zu / %zu", updater.getProcessedSize(), total);
+    if (total > 0) updaterProgress = static_cast<float>(updater.getProcessedSize()) / static_cast<float>(total);
     // Only update every 2% at the most
     if (static_cast<int>(updaterProgress * 50) == lastUpdaterPercentage / 2) {
       return;
@@ -165,7 +170,7 @@ void OtaUpdateActivity::render(RenderLock&&) {
     const int hintY = top + height + metrics.verticalSpacing;
     const Rect hintBounds{metrics.contentSidePadding, hintY, pageWidth - metrics.contentSidePadding * 2,
                           pageHeight - hintY};
-    UITheme::drawCenteredWrappedText(renderer, hintBounds, UI_10_FONT_ID, tr(STR_POWER_ON_HINT), 3, true,
+    UITheme::drawCenteredWrappedText(renderer, hintBounds, UI_10_FONT_ID, tr(STR_RESTARTING_HINT), 3, true,
                                      EpdFontFamily::REGULAR, UITheme::TextVerticalAlignment::TOP);
   }
 
@@ -192,7 +197,20 @@ void OtaUpdateActivity::runUpdateInstall() {
     LOG_DBG("OTA", "Update failed: %d", res);
     {
       RenderLock lock(*this);
-      failedDetail = res == OtaUpdater::WRONG_DEVICE_ERROR ? tr(STR_FIRMWARE_WRONG_DEVICE) : nullptr;
+      switch (res) {
+        case OtaUpdater::WRONG_DEVICE_ERROR:
+          failedDetail = tr(STR_FIRMWARE_WRONG_DEVICE);
+          break;
+        case OtaUpdater::SD_ERROR:
+          failedDetail = tr(STR_INKOS_UPDATE_SD);
+          break;
+        case OtaUpdater::BAD_DIGEST:
+          failedDetail = tr(STR_INKOS_UPDATE_DIGEST);
+          break;
+        default:
+          failedDetail = nullptr;
+          break;
+      }
       state = FAILED;
     }
     requestUpdate();

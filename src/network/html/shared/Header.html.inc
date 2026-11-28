@@ -1,15 +1,7 @@
 <header class="brand">
   <div class="brand-inner">
     <h1>
-      <a class="brand-link" href="/"
-        ><img
-          class="brand-logo"
-          src="/assets/crosspoint-icon.svg"
-          alt=""
-          width="32"
-          height="32"
-        />CrossPoint <span class="brand-reader">Reader</span></a
-      >
+      <a class="brand-link" href="/">InkOS</a>
     </h1>
     <nav class="nav-links desktop-nav">
       <a href="/">Home</a>

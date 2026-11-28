@@ -5,6 +5,7 @@
 #include <Preferences.h>
 #include <esp_sntp.h>
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -63,7 +64,13 @@ void writeFloor(const int64_t value) {
 }
 
 // SNTP sync callback (lwIP task context; Preferences/NVS is mutex-guarded).
-void onTimeSynced(struct timeval*) { note(); }
+std::atomic<bool> receivedSntp{false};
+
+void onTimeSynced(struct timeval* time) {
+  if (time->tv_sec < MIN_VALID_EPOCH || time->tv_sec >= MAX_VALID_EPOCH) return;
+  note();
+  receivedSntp.store(true, std::memory_order_relaxed);
+}
 
 void configureSntp() {
   // SNTP uses UTC epochs regardless of the display timezone. Copy TZ before
@@ -122,6 +129,8 @@ void startSync() {
   if (esp_sntp_enabled()) return;  // running; the sync callback handles the rest
   configureSntp();
 }
+
+bool syncedThisBoot() { return receivedSntp.load(std::memory_order_relaxed); }
 
 bool syncNow(const uint32_t timeoutMs) {
   // configureSntp() (configTzTime) restarts SNTP if already running.
