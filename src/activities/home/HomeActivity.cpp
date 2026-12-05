@@ -121,7 +121,8 @@ void HomeActivity::resolveGridCoverPaths() {
   }
 }
 
-void HomeActivity::loadGridCover(RecentBook& book, int height, bool& showingLoading, Rect& popupRect) {
+void HomeActivity::loadGridCover(RecentBook& book, int height, bool& showingLoading, Rect& popupRect,
+                                 bool showProgress) {
   if (!book.coverBmpPath.empty() && Storage.exists(UITheme::getCoverThumbPath(book.coverBmpPath, height).c_str()))
     return;
   // Only one parser lives at a time; EPUB/XTC objects exceed the stack budget.
@@ -133,7 +134,7 @@ void HomeActivity::loadGridCover(RecentBook& book, int height, bool& showingLoad
     }
     book.coverBmpPath = epub->getThumbBmpPath();
     if (Storage.exists(epub->getThumbBmpPath(height).c_str())) return;
-    if (!showingLoading) {
+    if (showProgress && !showingLoading) {
       showingLoading = true;
       popupRect = GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
       GUI.fillPopupProgress(renderer, popupRect, 0);
@@ -149,7 +150,7 @@ void HomeActivity::loadGridCover(RecentBook& book, int height, bool& showingLoad
     }
     book.coverBmpPath = xtc->getThumbBmpPath();
     if (Storage.exists(xtc->getThumbBmpPath(height).c_str())) return;
-    if (!showingLoading) {
+    if (showProgress && !showingLoading) {
       showingLoading = true;
       popupRect = GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
       GUI.fillPopupProgress(renderer, popupRect, 0);
@@ -230,17 +231,20 @@ void HomeActivity::loadRecentCovers(int coverHeight) {
 void HomeActivity::onEnter() {
   Activity::onEnter();
 
+  if (BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4) {
+    RenderLock lock;
+    hasOpdsServers = OPDS_STORE.hasServers();
+    hasPlugins = SETTINGS.pluginsEnabled != 0;
+    productivityHome = true;
+    enterProductivityHome();
+    return;
+  }
+
   hasOpdsServers = OPDS_STORE.hasServers();
   // Plugin System is the global opt-in. Once enabled, expose the Plugins entry
   // even when no SD plugins are installed yet so Plugin Hub can be installed
   // from inside the Plugins screen (or users can sideload plugins manually).
   hasPlugins = SETTINGS.pluginsEnabled != 0;
-  productivityHome = BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4;
-  if (productivityHome) {
-    enterProductivityHome();
-    return;
-  }
-
   const auto& metrics = UITheme::getInstance().getMetrics();
   if (UITheme::getInstance().hasCoverGridHome()) {
     // Screen-lifetime interaction tables and component properties exceed the stack budget.

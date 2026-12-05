@@ -1,4 +1,6 @@
 #pragma once
+#include <array>
+#include <cstdint>
 #include <functional>
 #include <vector>
 
@@ -13,7 +15,18 @@ struct Rect;
 class HomeActivity final : public Activity {
   std::unique_ptr<CoverGridHomeUi> coverGridUi;
   ButtonNavigator buttonNavigator;
+  enum class ProductivityPanel { Dashboard, Recents, Progress, Apps };
   bool productivityHome = false;
+  ProductivityPanel homePanel = ProductivityPanel::Dashboard;
+  int homeDock = -1;
+  int homeBook = 0;
+  int homePanelRow = 0;
+  int homeUtcOffset = 0;
+  int64_t lastHomeMinute = 0;
+  int homeCoverNext = 0;
+  int homeProgressNext = 0;
+  std::array<bool, 3> homeCoverReady{};
+  std::array<int, 3> homeProgress{-1, -1, -1};
   int selectorIndex = 0;
   bool recentsLoading = false;
   bool recentsLoaded = false;
@@ -74,7 +87,9 @@ class HomeActivity final : public Activity {
 
   void enterProductivityHome();
   void loopProductivityHome();
+  void prepareProductivityBooks();
   void renderProductivityHome();
+  void renderProductivityPanel(const Rect& view) const;
   int getMenuItemCount() const;
   bool storeCoverBuffer();    // Store frame buffer for cover image
   bool restoreCoverBuffer();  // Restore frame buffer from stored cover
@@ -83,7 +98,7 @@ class HomeActivity final : public Activity {
   void loadRecentCovers(int coverHeight);
   void fillCoverGridFromLibrary();
   void resolveGridCoverPaths();
-  void loadGridCover(RecentBook& book, int height, bool& showingLoading, Rect& popupRect);
+  void loadGridCover(RecentBook& book, int height, bool& showingLoading, Rect& popupRect, bool showProgress = true);
 
  public:
   explicit HomeActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,

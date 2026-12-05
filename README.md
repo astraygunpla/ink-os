@@ -1,6 +1,8 @@
 # InkOS
 
-Firmware para o Xteink X4 original. O InkOS reúne o leitor de EPUB, o calendário sob demanda, o registro de hábitos e o Pomodoro em uma grade na tela inicial.
+Firmware para o Xteink X4 original. O InkOS reúne o leitor de EPUB, o calendário sob demanda, o registro de hábitos e o Pomodoro na tela inicial com carrossel de livros recentes.
+
+Na tela inicial, Cima e Baixo alternam entre o carrossel e a barra de atalhos. Esquerda e Direita percorrem as últimas três leituras ou os atalhos **Recentes**, **Progresso**, **Apps**, **Transf.** e **Ajustes**, conforme a área selecionada. A grade **Apps** reúne Calendário, Hábitos, Pomodoro, Biblioteca e Arquivos. Plugins ou OPDS também aparecem quando configurados.
 
 ## Primeira instalação
 
@@ -32,7 +34,7 @@ O fuso inicial é America/Sao_Paulo, UTC−03:00. Para mudar, crie .productivity
 
 Em **Hábitos**, adicione até oito itens e marque os dias pelos botões do aparelho. Os registros ficam no microSD. Confira a data indicada ao voltar do repouso.
 
-Em **Pomodoro**, os períodos iniciais são 25 minutos de foco e 5 de pausa. Ajuste a duração com Esquerda/Direita e alterne a etapa com os botões laterais. O botão de confirmação inicia, pausa, retoma ou inicia a próxima etapa. Enquanto o timer conta, o repouso automático fica suspenso.
+Em **Pomodoro**, os períodos iniciais são 25 minutos de foco, 5 de pausa curta e 15 de pausa longa. Os botões laterais movem a seleção e **Escolher** aciona o controle destacado. São quatro etapas de foco, cada uma seguida por uma pausa, com a pausa longa ao fim da quarta. Antes de iniciar ou ao terminar uma etapa, Esquerda/Direita percorrem a faixa de etapas. Em **Configurações**, ajuste as durações entre 1 e 90 minutos com Esquerda/Direita e selecione **Salvar**. O botão Voltar descarta as alterações pendentes. As durações salvas ficam no microSD. O visor atualiza os segundos enquanto o timer conta e o repouso automático fica suspenso.
 
 ## Compilar
 

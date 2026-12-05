@@ -14,6 +14,8 @@
 #include <ctime>
 #include <string_view>
 
+#include "PomodoroTimer.h"
+
 namespace productivity {
 namespace {
 constexpr const char* LOG_TAG = "PRODUCTIVITY";
@@ -24,6 +26,7 @@ constexpr const char* AGENDA_PATH = "/.productivity/agenda-v1.bin";
 constexpr const char* HABITS_PATH = "/.productivity/habits.txt";
 constexpr const char* HABIT_DAYS_DIR = "/.productivity/days";
 constexpr const char* HABIT_DAY_PATH = "/.productivity/habit-day.txt";
+constexpr const char* POMODORO_PATH = "/.productivity/pomodoro.txt";
 constexpr size_t MAX_URL = 1500;
 constexpr unsigned long CLOCK_LIMIT_MS = 10000;
 constexpr unsigned long REQUEST_LIMIT_MS = 24000;
@@ -320,11 +323,47 @@ bool saveHabitDay(Day day) {
          writeBytes(HABIT_DAY_PATH, "/.productivity/habit-day.tmp", date, sizeof(date) - 1);
 }
 
-Day currentDay() {
-  if (!trustedtime::syncedThisBoot()) return INVALID_DAY;
+int homeClockOffsetMinutes() {
   CalendarConfig config;
   loadZone(config);
-  return dayWithOffset(time(nullptr), config.offsetMinutes);
+  return config.offsetMinutes;
+}
+
+Day currentDay() {
+  if (!trustedtime::syncedThisBoot()) return INVALID_DAY;
+  return dayWithOffset(time(nullptr), homeClockOffsetMinutes());
+}
+
+PomodoroDurations loadPomodoroDurations() {
+  const auto load = [](const std::string& path) -> std::optional<PomodoroDurations> {
+    std::string data;
+    if (!Storage.exists(path.c_str()) || !Storage.readFileToString(LOG_TAG, path, 16, data)) return std::nullopt;
+
+    PomodoroDurations durations;
+    auto remaining = trimmed(data);
+    for (int& minutes : durations.minutes) {
+      if (remaining.empty()) return std::nullopt;
+      const auto result = std::from_chars(remaining.data(), remaining.data() + remaining.size(), minutes);
+      if (result.ec != std::errc()) return std::nullopt;
+      remaining.remove_prefix(result.ptr - remaining.data());
+      if (!remaining.empty() && remaining.front() != ' ') return std::nullopt;
+      remaining = trimmed(remaining);
+    }
+    if (!remaining.empty() || !durations.valid()) return std::nullopt;
+    return durations;
+  };
+
+  if (const auto current = load(POMODORO_PATH)) return *current;
+  return load(std::string(POMODORO_PATH) + ".bak").value_or(PomodoroDurations{});
+}
+
+bool savePomodoroDurations(const PomodoroDurations& durations) {
+  if (!durations.valid() || !Storage.ensureDirectoryExists(DATA_DIR)) return false;
+  char text[16];
+  const int length =
+      snprintf(text, sizeof(text), "%d %d %d\n", durations.minutes[0], durations.minutes[1], durations.minutes[2]);
+  return length > 0 && length < static_cast<int>(sizeof(text)) &&
+         writeBytes(POMODORO_PATH, "/.productivity/pomodoro.tmp", text, length);
 }
 
 }  // namespace productivity

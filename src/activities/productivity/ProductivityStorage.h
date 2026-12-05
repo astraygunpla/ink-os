@@ -59,5 +59,10 @@ bool saveHabitMarks(Day day, uint8_t marks, bool existed);
 Day lastHabitDay();
 bool saveHabitDay(Day day);
 Day currentDay();
+int homeClockOffsetMinutes();
+
+struct PomodoroDurations;
+PomodoroDurations loadPomodoroDurations();
+bool savePomodoroDurations(const PomodoroDurations& durations);
 
 }  // namespace productivity

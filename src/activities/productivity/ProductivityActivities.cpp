@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 
+#include "PomodoroActivity.h"
 #include "ProductivityStorage.h"
 #include "activities/Activity.h"
 #include "activities/network/WifiSelectionActivity.h"
@@ -461,116 +462,6 @@ class HabitsActivity final : public ToolActivity {
   }
 };
 
-class PomodoroActivity final : public ToolActivity {
- public:
-  PomodoroActivity(GfxRenderer& renderer, MappedInputManager& input)
-      : ToolActivity("ProductivityPomodoro", StrId::STR_PRODUCTIVITY_POMODORO, renderer, input) {}
-
-  bool preventAutoSleep() override { return state == State::Running; }
-
-  void loop() override {
-    if (mappedInput.wasReleased(Button::Back)) {
-      finish();
-      return;
-    }
-    const auto now = millis();
-    const bool confirm = mappedInput.wasReleased(Button::Confirm);
-    const bool left = mappedInput.wasReleased(Button::Left);
-    const bool right = mappedInput.wasReleased(Button::Right);
-    const bool phase = mappedInput.wasReleased(Button::Up) || mappedInput.wasReleased(Button::Down);
-    const bool tick = state == State::Running &&
-                      (now - started >= remainingMs || (remainingMs - (now - started) + 59999) / 60000 != shownMinutes);
-    if (!confirm && !left && !right && !phase && !tick) return;
-
-    RenderLock lock;
-    if (state == State::Running) {
-      const auto elapsed = now - started;
-      if (elapsed >= remainingMs) {
-        remainingMs = 0;
-        shownMinutes = 0;
-        state = State::Finished;
-      } else if (confirm) {
-        remainingMs -= elapsed;
-        shownMinutes = (remainingMs + 59999) / 60000;
-        state = State::Paused;
-      } else {
-        shownMinutes = (remainingMs - elapsed + 59999) / 60000;
-      }
-      requestUpdate();
-      return;
-    }
-    if (confirm) {
-      if (state == State::Finished) {
-        focus = !focus;
-        reset();
-      }
-      started = now;
-      state = State::Running;
-    } else if (state == State::Paused && right) {
-      reset();
-    } else if (state == State::Ready || state == State::Finished) {
-      if (phase) focus = !focus;
-      if (left || right) {
-        int& duration = focus ? focusMinutes : restMinutes;
-        duration = std::clamp(duration + (left ? -1 : 1), 1, 90);
-      }
-      reset();
-    }
-    requestUpdate();
-  }
-
-  void render(RenderLock&&) override {
-    const auto body = beginFrame();
-    const int center = body.y + body.height / 2;
-    renderer.drawCenteredText(NOTOSANS_18_FONT_ID, center - 90,
-                              focus ? tr(STR_PRODUCTIVITY_FOCUS) : tr(STR_PRODUCTIVITY_BREAK));
-    char timer[32];
-    snprintf(timer, sizeof(timer), tr(STR_PRODUCTIVITY_MINUTES), shownMinutes);
-    renderer.drawCenteredText(NOTOSANS_18_FONT_ID, center - 37, timer, true, EpdFontFamily::BOLD);
-    const int width = body.width * 2 / 3;
-    const int left = body.x + (body.width - width) / 2;
-    const int total = focus ? focusMinutes : restMinutes;
-    renderer.drawRoundedRect(left, center + 4, width, 14, 2, 5, true);
-    const int progress = (width - 8) * (total - shownMinutes) / total;
-    if (progress > 0) renderer.fillRect(left + 4, center + 8, progress, 6);
-    if (state == State::Finished) {
-      renderer.drawCenteredText(UI_12_FONT_ID, center + 35, tr(STR_PRODUCTIVITY_TIMER_COMPLETE));
-    } else if (state == State::Ready) {
-      renderer.drawCenteredText(UI_10_FONT_ID, center + 35, tr(STR_PRODUCTIVITY_TIMER_PHASE_HINT));
-    }
-
-    switch (state) {
-      case State::Ready:
-        endFrame(tr(STR_PRODUCTIVITY_START), "−", "+");
-        break;
-      case State::Running:
-        endFrame(tr(STR_PRODUCTIVITY_PAUSE));
-        break;
-      case State::Paused:
-        endFrame(tr(STR_RESUME), "", tr(STR_PRODUCTIVITY_RESET));
-        break;
-      case State::Finished:
-        endFrame(tr(STR_PRODUCTIVITY_NEXT_PHASE), "−", "+");
-        break;
-    }
-  }
-
- private:
-  enum class State { Ready, Running, Paused, Finished };
-  State state = State::Ready;
-  bool focus = true;
-  int focusMinutes = 25;
-  int restMinutes = 5;
-  int shownMinutes = 25;
-  unsigned long remainingMs = 25 * 60000UL;
-  unsigned long started = 0;
-
-  void reset() {
-    shownMinutes = focus ? focusMinutes : restMinutes;
-    remainingMs = shownMinutes * 60000UL;
-    state = State::Ready;
-  }
-};
 }  // namespace
 
 bool openProductivityApp(ProductivityApp app, GfxRenderer& renderer, MappedInputManager& input) {
