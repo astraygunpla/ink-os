@@ -1,4 +1,4 @@
-name: Publish InkOS for Xteink X4
+name: Publish InkOS for Xteink X3 and X4
 
 on:
   push:
@@ -72,7 +72,7 @@ jobs:
             src/activities/productivity/Agenda.cpp test/productivity/AgendaTest.cpp -o /tmp/inkos-agenda-test
           /tmp/inkos-agenda-test
 
-      - name: Build and verify the X4 image
+      - name: Build and verify the X3/X4 image
         run: |
           set -euo pipefail
           pio run -e gh_release -j 2
@@ -94,4 +94,4 @@ jobs:
           fi
           gh release create "$RELEASE_TAG" inkos-x4.bin \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "InkOS $RELEASE_TAG" \
-            --notes "InkOS for the original Xteink X4. Install using the project README."
+            --notes "InkOS for the Xteink X3 and original X4. Install using the project README."

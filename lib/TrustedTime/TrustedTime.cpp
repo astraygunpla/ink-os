@@ -65,6 +65,7 @@ void writeFloor(const int64_t value) {
 
 // SNTP sync callback (lwIP task context; Preferences/NVS is mutex-guarded).
 std::atomic<bool> receivedSntp{false};
+std::atomic<bool> adoptedRtc{false};
 
 void onTimeSynced(struct timeval* time) {
   if (time->tv_sec < MIN_VALID_EPOCH || time->tv_sec >= MAX_VALID_EPOCH) return;
@@ -118,10 +119,11 @@ void adopt(const int64_t epoch) {
   const int64_t now = static_cast<int64_t>(time(nullptr));
   const bool nowPlausible = now >= MIN_VALID_EPOCH && now <= MAX_VALID_EPOCH;
   const int64_t candidate = nowPlausible && now > epoch ? now : epoch;
-  if (candidate < raiseFloor(0)) return;  // never rewind below a time we already trust
+  if (candidate < stored || candidate < raiseFloor(0)) return;  // never trust a lagging RTC
   raiseFloor(candidate);
   timeval tv = {static_cast<time_t>(candidate), 0};
-  settimeofday(&tv, nullptr);
+  if (settimeofday(&tv, nullptr) != 0) return;
+  adoptedRtc.store(true, std::memory_order_relaxed);
   if (candidate - readFloor() >= MIN_ADVANCE_SECS) writeFloor(candidate);
 }
 
@@ -131,6 +133,8 @@ void startSync() {
 }
 
 bool syncedThisBoot() { return receivedSntp.load(std::memory_order_relaxed); }
+
+bool liveClockThisBoot() { return adoptedRtc.load(std::memory_order_relaxed) || syncedThisBoot(); }
 
 bool syncNow(const uint32_t timeoutMs) {
   // configureSntp() (configTzTime) restarts SNTP if already running.

@@ -43,6 +43,10 @@ void startSync();
 // True after the first successful SNTP response of the current boot.
 bool syncedThisBoot();
 
+// True after a validated battery-backed RTC adoption or SNTP response this boot.
+// A restored NVS floor alone does not make the current wall time accurate.
+bool liveClockThisBoot();
+
 // Blocking SNTP sync with a deadline, for callers that need the wall clock
 // right now (e.g. progress-sync timestamps). Returns true when synced.
 bool syncNow(uint32_t timeoutMs);

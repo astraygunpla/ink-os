@@ -1,4 +1,5 @@
 #include <Bitmap.h>
+#include <BoardConfig.h>
 #include <GfxRenderer.h>
 #include <HalDisplay.h>
 #include <HalPowerManager.h>
@@ -261,7 +262,7 @@ void HomeActivity::enterProductivityHome() {
 }
 
 void HomeActivity::loopProductivityHome() {
-  const auto now = trustedtime::syncedThisBoot() ? time(nullptr) / 60 : 0;
+  const auto now = trustedtime::liveClockThisBoot() ? time(nullptr) / 60 : 0;
   if (homePanel == ProductivityPanel::Dashboard && now != lastHomeMinute) {
     lastHomeMinute = now;
     requestUpdate();
@@ -442,10 +443,16 @@ void HomeActivity::renderProductivityHome() {
 
   if (homePanel == ProductivityPanel::Dashboard) {
     std::tm local{};
-    const bool clockReady = trustedtime::syncedThisBoot();
+    const bool clockReady = trustedtime::liveClockThisBoot();
     if (clockReady) {
-      const auto adjusted = time(nullptr) + homeUtcOffset * 60L;
-      gmtime_r(&adjusted, &local);
+      const auto now = time(nullptr);
+      if (BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX3 ||
+          BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX3Uc8279) {
+        localtime_r(&now, &local);
+      } else {
+        const auto adjusted = now + homeUtcOffset * 60L;
+        gmtime_r(&adjusted, &local);
+      }
     }
     statusBar(renderer, Rect{view.x, view.y, view.width, headerHeight}, clockReady ? &local : nullptr);
 

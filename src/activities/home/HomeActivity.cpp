@@ -231,7 +231,9 @@ void HomeActivity::loadRecentCovers(int coverHeight) {
 void HomeActivity::onEnter() {
   Activity::onEnter();
 
-  if (BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4) {
+  if (BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4 ||
+      BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX3 ||
+      BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX3Uc8279) {
     RenderLock lock;
     hasOpdsServers = OPDS_STORE.hasServers();
     hasPlugins = SETTINGS.pluginsEnabled != 0;

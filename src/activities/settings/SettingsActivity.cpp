@@ -138,9 +138,11 @@ void SettingsActivity::rebuildSettings() {
   addAction(SettingsSection::Network, StrId::STR_OPDS_SERVERS, SettingAction::OPDSBrowser);
   addAction(SettingsSection::Network, StrId::STR_PLUGINS, SettingAction::Plugins);
 
-  // Only the original X4 has a published InkOS OTA image.
+  // The combined ESP32-C3 release image serves the X3 and original X4.
   if (!BoardConfig::isPicco()) {
-    if (BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4) {
+    if (BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4 ||
+        BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX3 ||
+        BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX3Uc8279) {
       addAction(SettingsSection::General, StrId::STR_CHECK_UPDATES, SettingAction::CheckForUpdates);
     }
     addAction(SettingsSection::General, StrId::STR_SD_FIRMWARE_UPDATE, SettingAction::SdFirmwareUpdate);

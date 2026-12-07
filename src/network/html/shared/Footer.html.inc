@@ -1,7 +1,7 @@
 <footer class="site-footer">
   <div class="footer-inner">
     <div class="footer-main">
-      <div class="footer-brand"><a class="brand-link" href="/">InkOS</a><p>Firmware for the Xteink X4.</p></div>
+      <div class="footer-brand"><a class="brand-link" href="/">InkOS</a><p>Firmware for the Xteink X3 and X4.</p></div>
       <nav class="footer-project"><span class="footer-label">Project</span><a href="https://github.com/astraygunpla/ink-os" target="_blank" rel="noopener noreferrer">GitHub</a></nav>
     </div>
     <div class="footer-bottom"><span>InkOS is based on CrossPoint Reader and inherits its MIT license.</span></div>

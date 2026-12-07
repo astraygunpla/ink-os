@@ -1,6 +1,7 @@
 #include "ProductivityStorage.h"
 
 #include <Arduino.h>
+#include <BoardConfig.h>
 #include <HalStorage.h>
 #include <Memory.h>
 #include <TrustedTime.h>
@@ -330,8 +331,17 @@ int homeClockOffsetMinutes() {
 }
 
 Day currentDay() {
-  if (!trustedtime::syncedThisBoot()) return INVALID_DAY;
-  return dayWithOffset(time(nullptr), homeClockOffsetMinutes());
+  if (!trustedtime::liveClockThisBoot()) return INVALID_DAY;
+  const auto now = time(nullptr);
+  if (BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX3 ||
+      BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX3Uc8279) {
+    std::tm local{};
+    if (!localtime_r(&now, &local)) return INVALID_DAY;
+    char date[11];
+    if (!std::strftime(date, sizeof(date), "%Y-%m-%d", &local)) return INVALID_DAY;
+    return parseDay(date);
+  }
+  return dayWithOffset(now, homeClockOffsetMinutes());
 }
 
 PomodoroDurations loadPomodoroDurations() {
